@@ -1,0 +1,403 @@
+﻿<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gerenciador de Lembretes PWA</title>
+    <!-- Adicionado: Link para o arquivo de manifesto do PWA -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#007bff">
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f4;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .container {
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.1);
+            width: 100%;
+            max-width: 600px;
+            margin-bottom: 20px;
+        }
+        .clock-display {
+            font-family: monospace;
+            font-size: 3rem;
+            text-align: center;
+            margin-bottom: 20px;
+            color: #333;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        input, select, button {
+            width: 100%;
+            padding: 10px;
+            border-radius: 4px;
+            border: 1px solid #ccc;
+            box-sizing: border-box;
+            font-size: 1rem;
+        }
+        button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            cursor: pointer;
+            margin-top: 10px;
+        }
+        button:hover { background-color: #0056b3; }
+        button.add-btn { background-color: #28a745; }
+        button.add-btn:hover { background-color: #218838; }
+        
+        .action-btn { 
+            width: auto;
+            padding: 5px 10px;
+            margin-top: 0;
+            margin-left: 5px; 
+            font-size: 0.8rem;
+        }
+        button.edit-btn { background-color: #ffc107; color: black; }
+        button.edit-btn:hover { background-color: #e0a800; }
+        button.toggle-btn-pause { background-color: #ffae42; }
+        button.toggle-btn-play { background-color: #4CAF50; }
+        button.delete-btn { background-color: #dc3545; }
+        button.duplicate-btn { background-color: #00bcd4; }
+        button.duplicate-btn:hover { background-color: #0097a7; }
+        
+        #reminderList {
+            list-style-type: none;
+            padding: 0;
+        }
+        .reminder-item {
+            background: #e9ecef;
+            margin-bottom: 10px;
+            padding: 10px;
+            border-radius: 8px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .reminder-item.paused {
+            background: #f8d7da;
+            opacity: 0.6;
+            text-decoration: line-through;
+        }
+        .reminder-details {
+            flex-grow: 1;
+            min-width: 0;
+        }
+        .reminder-freq {
+            font-size: 0.8em;
+            color: #666;
+            margin-top: 5px;
+        }
+        .reminder-actions {
+            display: flex;
+            gap: 5px;
+            margin-top: 10px;
+            align-items: center; 
+        }
+        #audioPermissionBtn, #notificationPermissionBtn {
+            background-color: #ffc107;
+            color: black;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+<body>
+    <button id="audioPermissionBtn" onclick="requestAudioPermission()">1. Ativar Áudio</button>
+    <button id="notificationPermissionBtn" onclick="requestNotificationPermission()">2. Ativar Notificações Visuais</button>
+
+    <div class="container">
+        <div class="clock-display" id="clock">--:--:--</div>
+        <h2>Adicionar/Editar Lembrete</h2>
+        <div class="form-group">
+            <label for="reminderTime">Hora (HH:MM):</label>
+            <input type="time" id="reminderTime">
+        </div>
+        <div class="form-group">
+            <label for="reminderMessage">Mensagem:</label>
+            <input type="text" id="reminderMessage" placeholder="Ex: Tomar remédio X">
+        </div>
+        <div class="form-group">
+            <label for="reminderFrequency">Frequência:</label>
+            <select id="reminderFrequency">
+                <option value="Minuto">A Cada Minuto (para teste)</option>
+                <option value="Hora">A Cada Hora</option>
+                <option value="Diário">Diário (todos os dias neste horário)</option>
+                <option value="Semanal">Semanal (neste dia/hora)</option>
+                <option value="Mensal">Mensal (nesta data/hora)</option>
+                <option value="Anual">Anual (nesta data/hora)</option>
+            </select>
+        </div>
+        <input type="hidden" id="editIndex" value="-1">
+        <button class="add-btn" onclick="addOrUpdateReminder()">Adicionar/Salvar Lembrete</button>
+    </div>
+
+    <div class="container">
+        <h2>Lembretes Ativos</h2>
+        <ul id="reminderList">
+            <!-- Lembretes serão listados aqui -->
+        </ul>
+    </div>
+
+    <script>
+        let lastSpokenMinute = -1;
+        let reminders = [];
+        let audioAllowed = false;
+        let notificationAllowed = false;
+
+        function requestAudioPermission() {
+            if (!audioAllowed) {
+                speak("Áudio ativado.", false);
+                audioAllowed = true;
+                document.getElementById('audioPermissionBtn').style.display = 'none';
+            }
+        }
+
+        function requestNotificationPermission() {
+            if (Notification.permission !== 'granted') {
+                Notification.requestPermission().then(permission => {
+                    if (permission === 'granted') {
+                        showNotification("Notificações ativadas!", "Você receberá alertas visuais agora.");
+                        notificationAllowed = true;
+                        document.getElementById('notificationPermissionBtn').style.display = 'none';
+                    }
+                });
+            } else {
+                notificationAllowed = true;
+                document.getElementById('notificationPermissionBtn').style.display = 'none';
+            }
+        }
+
+        function formatTimeVisual(value) { return value < 10 ? `0${value}` : value; }
+        function speak(textToSpeak, repeat = true) {
+            if (!audioAllowed) return;
+            const repeatCount = repeat ? 2 : 1;
+            let currentRepeat = 0;
+            function speakOnce() {
+                if (currentRepeat >= repeatCount) return;
+                const speech = new SpeechSynthesisUtterance(textToSpeak);
+                speech.lang = 'pt-BR';
+                speech.onend = () => { currentRepeat++; setTimeout(speakOnce, 500); };
+                window.speechSynthesis.speak(speech);
+            }
+            speakOnce();
+        }
+        
+        function showNotification(title, message) {
+            if (notificationAllowed && Notification.permission === 'granted') {
+                const options = {
+                    body: message,
+                    icon: 'icon.png',
+                    vibrate: [200, 100, 200],
+                    requireInteraction: true
+                };
+                new Notification(title, options);
+            }
+        }
+
+        function saveReminders() {
+            localStorage.setItem('dailyReminders', JSON.stringify(reminders));
+            renderReminderList();
+        }
+
+        function loadReminders() {
+            const savedReminders = localStorage.getItem('dailyReminders');
+            if (savedReminders) {
+                reminders = JSON.parse(savedReminders).map(r => ({...r, active: r.active !== undefined ? r.active : true}));
+            }
+            renderReminderList();
+        }
+
+        function clearForm() {
+            document.getElementById('reminderTime').value = '';
+            document.getElementById('reminderMessage').value = '';
+            document.getElementById('reminderFrequency').value = 'Diário';
+            document.getElementById('editIndex').value = '-1';
+        }
+
+        function addOrUpdateReminder() {
+            const timeInput = document.getElementById('reminderTime');
+            const messageInput = document.getElementById('reminderMessage');
+            const frequencyInput = document.getElementById('reminderFrequency');
+            const editIndexInput = document.getElementById('editIndex');
+            
+            const time = timeInput.value;
+            const message = messageInput.value;
+            const frequency = frequencyInput.value;
+            const editIndex = parseInt(editIndexInput.value);
+
+            if (time && message) {
+                if (editIndex === -1) {
+                   const now = new Date();
+                   const creationDate = now.toISOString().split('T');
+                   reminders.push({ time, message, frequency, active: true, creationDate });
+                   speak(`Novo lembrete adicionado: ${message}`, false);
+                } else {
+                   reminders[editIndex].time = time;
+                   reminders[editIndex].message = message;
+                   reminders[editIndex].frequency = frequency;
+                   speak(`Lembrete editado: ${message}`, false);
+                }
+                
+                saveReminders();
+                clearForm();
+                return true;
+            } else {
+                alert("Por favor, preencha a hora e a mensagem.");
+                return false;
+            }
+        }
+
+        function deleteReminder(index) {
+            if (confirm("Tem certeza que deseja excluir este lembrete?")) {
+                reminders.splice(index, 1);
+                saveReminders();
+            }
+        }
+        
+        function editReminder(index) {
+            const reminder = reminders[index];
+            document.getElementById('reminderTime').value = reminder.time;
+            document.getElementById('reminderMessage').value = reminder.message;
+            document.getElementById('reminderFrequency').value = reminder.frequency;
+            document.getElementById('editIndex').value = index;
+            window.scrollTo(0, 0); 
+        }
+
+        function togglePauseReminder(index) {
+            reminders[index].active = !reminders[index].active;
+            saveReminders();
+        }
+
+        function duplicateReminder(index) {
+            const original = reminders[index];
+            document.getElementById('reminderTime').value = original.time;
+            document.getElementById('reminderMessage').value = original.message;
+            document.getElementById('reminderFrequency').value = original.frequency;
+            document.getElementById('editIndex').value = '-1';
+            window.scrollTo(0, 0); 
+        }
+
+        function renderReminderList() {
+            const listElement = document.getElementById('reminderList');
+            listElement.innerHTML = '';
+            reminders.forEach((reminder, index) => {
+                const li = document.createElement('li');
+                li.className = `reminder-item ${reminder.active ? '' : 'paused'}`; 
+                const statusText = reminder.active ? 'Pausar' : 'Ativar';
+                const statusClass = reminder.active ? 'toggle-btn-pause' : 'toggle-btn-play';
+
+                li.innerHTML = `
+                    <div class="reminder-details">
+                        <strong>${reminder.time}</strong> - ${reminder.message}
+                        <div class="reminder-freq">Frequência: ${reminder.frequency}</div>
+                    </div>
+                    <div class="reminder-actions">
+                        <button class="action-btn edit-btn" onclick="editReminder(${index})">Editar</button>
+                        <button class="action-btn duplicate-btn" onclick="duplicateReminder(${index})">Duplicar</button>
+                        <button class="action-btn ${statusClass}" onclick="togglePauseReminder(${index})">${statusText}</button>
+                        <button class="action-btn delete-btn" onclick="deleteReminder(${index})">Excluir</button>
+                    </div>
+                `;
+                listElement.appendChild(li);
+            });
+        }
+
+        document.getElementById('reminderFrequency').addEventListener('focus', () => frequencyFieldFocused = true);
+        document.getElementById('reminderFrequency').addEventListener('blur', () => frequencyFieldFocused = false);
+
+        document.addEventListener('keydown', function(event) {
+            if (event.key === 'Enter') {
+                const focusedElement = document.activeElement;
+
+                if (focusedElement.id === 'reminderFrequency') {
+                    event.preventDefault(); 
+                    const confirmSave = confirm("Deseja salvar este novo lembrete com a frequência selecionada?");
+                    if (confirmSave) {
+                        addOrUpdateReminder();
+                    } else {
+                        document.getElementById('reminderFrequency').focus();
+                    }
+                    return;
+                }
+
+                const focusableElements = Array.from(document.querySelectorAll('.container input, .container select, .container button.add-btn'));
+                const focusedIndex = focusableElements.indexOf(focusedElement);
+
+                if (focusedIndex > -1) {
+                    event.preventDefault();
+                    if (focusedIndex === focusableElements.length - 1) {
+                        focusedElement.click();
+                    } else {
+                        focusableElements[focusedIndex + 1].focus();
+                    }
+                }
+            }
+        });
+
+        function updateClock() {
+            const now = new Date();
+            const hours = now.getHours();
+            const minutes = now.getMinutes();
+            
+            document.getElementById('clock').textContent = 
+                `${formatTimeVisual(hours)}:${formatTimeVisual(minutes)}:${formatTimeVisual(now.getSeconds())}`;
+
+            if (minutes !== lastSpokenMinute) {
+                lastSpokenMinute = minutes;
+
+                reminders.forEach(reminder => {
+                    if (!reminder.active || !reminder.creationDate) return; 
+
+                    const [targetHour, targetMinute] = reminder.time.split(':').map(Number);
+                    const isTargetTime = (hours === targetHour && minutes === targetMinute);
+                    const isEveryMinute = (reminder.frequency === 'Minuto');
+                    const isEveryHour = (reminder.frequency === 'Hora' && minutes === targetMinute);
+                    
+                    let isSpecificDateMatch = false;
+                    const creationDateObj = new Date(reminder.creationDate + 'T' + reminder.time);
+                    
+                    if (reminder.frequency === 'Semanal') {
+                        isSpecificDateMatch = now.getDay() === creationDateObj.getDay() && isTargetTime;
+                    } else if (reminder.frequency === 'Mensal') {
+                        isSpecificDateMatch = now.getDate() === creationDateObj.getDate() && isTargetTime;
+                    } else if (reminder.frequency === 'Anual') {
+                        isSpecificDateMatch = now.getDate() === creationDateObj.getDate() && now.getMonth() === creationDateObj.getMonth() && isTargetTime;
+                    }
+                    
+
+                    if (isEveryMinute || isEveryHour || isTargetTime || isSpecificDateMatch) {
+                        const fullMessage = `${reminder.message}. Agora são ${hours} horas e ${minutes} minutos.`;
+                        speak(fullMessage);
+                        showNotification("Lembrete: " + reminder.message, fullMessage);
+                    }
+                });
+            }
+        }
+        
+        // --- NOVO CÓDIGO DE REGISTRO DO PWA ---
+        window.onload = () => {
+            loadReminders();
+            updateClock();
+            setInterval(updateClock, 1000);
+
+            // Registra o Service Worker para funcionalidades PWA
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('/service-worker.js')
+                    .then(registration => console.log('Service Worker Registrado', registration))
+                    .catch(error => console.log('Registro do Service Worker Falhou', error));
+            }
+        };
+    </script>
+</body>
+</html>
